@@ -47,6 +47,8 @@ export const ConversationHistorySidebar: React.FC<ConversationHistorySidebarProp
   const [searchQuery, setSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  // Narrative summaries written by SARA's end-of-session memory, keyed by session id (`s-<timestamp>`).
+  const [summaries, setSummaries] = useState<Record<string, { narrative: string; mood: string; themes: string[] }>>({});
   
   const handleSync = async () => {
     try {
@@ -73,6 +75,11 @@ export const ConversationHistorySidebar: React.FC<ConversationHistorySidebarProp
   useEffect(() => {
     if (isOpen) {
       setIsLoading(true);
+      fetch('/api/memory/sessions').then(r => (r.ok ? r.json() : [])).then((list: any[]) => {
+        const map: Record<string, { narrative: string; mood: string; themes: string[] }> = {};
+        list.forEach(s => { map[s.id] = s; });
+        setSummaries(map);
+      }).catch(() => {});
       getAllSessionAnchors().then((data) => {
         setAnchors(data);
         setIsLoading(false);
@@ -127,12 +134,14 @@ export const ConversationHistorySidebar: React.FC<ConversationHistorySidebarProp
       const lowerQuery = searchQuery.toLowerCase();
       filtered = filtered.filter(a => 
         a.conversationalSummary.toLowerCase().includes(lowerQuery) ||
+        (summaries[`s-${a.timestamp}`]?.narrative ?? '').toLowerCase().includes(lowerQuery) ||
+        (summaries[`s-${a.timestamp}`]?.themes ?? []).some(t => t.includes(lowerQuery)) ||
         a.dateString.toLowerCase().includes(lowerQuery) ||
         (a.chatHistoryArray && a.chatHistoryArray.some(msg => msg.text.toLowerCase().includes(lowerQuery)))
       );
     }
     return filtered;
-  }, [anchors, anchorsByDate, searchQuery, selectedDate]);
+  }, [anchors, anchorsByDate, searchQuery, selectedDate, summaries]);
 
   if (!isOpen) return null;
 
@@ -240,9 +249,22 @@ export const ConversationHistorySidebar: React.FC<ConversationHistorySidebarProp
                 className={`p-3 rounded-md border ${anchor.chatHistoryArray ? 'border-fuchsia-900/40 hover:bg-fuchsia-900/20 cursor-pointer hover:border-fuchsia-500/50' : 'border-gray-800 bg-gray-900/30 opacity-60 cursor-not-allowed'} transition-all`}
               >
                 <div className="text-xs text-fuchsia-500 mb-1 font-mono tracking-wider">{new Date(anchor.timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</div>
-                <div className="text-sm text-pink-200 line-clamp-3">
-                   {anchor.conversationalSummary || "Session explicitly anchored."}
-                </div>
+                {(() => {
+                  const sum = summaries[`s-${anchor.timestamp}`];
+                  return sum ? (
+                    <>
+                      <div className="text-sm text-pink-200 line-clamp-6">{sum.narrative}</div>
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {sum.mood && <span className="text-[10px] px-1.5 py-0.5 rounded bg-fuchsia-900/40 text-fuchsia-300">{sum.mood}</span>}
+                        {sum.themes.map(t => <span key={t} className="text-[10px] px-1.5 py-0.5 rounded border border-fuchsia-900/50 text-fuchsia-400">{t}</span>)}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-sm text-pink-200 line-clamp-3">
+                      {anchor.conversationalSummary || "Session explicitly anchored."}
+                    </div>
+                  );
+                })()}
                 <div className="mt-2 flex gap-2 text-xs text-fuchsia-800">
                    <span>Ψc: {anchor.stats.resonanceFrequency.toFixed(2)}</span>
                    <span>Curiosity: {anchor.stats.epistemicCuriosity.toFixed(2)}</span>

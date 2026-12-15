@@ -10,7 +10,7 @@ import { fileURLToPath } from 'url';
 import fs from 'fs/promises';
 import puppeteer, { Browser, Page } from 'puppeteer';
 import { Storage } from '@google-cloud/storage';
-import { initMemory, buildMemoryContext, reflect, consolidateSession, memoryStats } from './memory.js';
+import { initMemory, buildMemoryContext, reflect, consolidateSession, memoryStats, listSessionSummaries } from './memory.js';
 
 // Load the hidden API keys from the .env file
 dotenv.config();
@@ -454,6 +454,10 @@ app.post('/api/memory/consolidate', async (req: Request, res: Response): Promise
         console.error("❌ [NODE] Consolidation (memory) Error:", error?.message);
         res.status(500).json({ error: 'consolidation failed' });
     }
+});
+
+app.get('/api/memory/sessions', async (_req: Request, res: Response): Promise<void> => {
+    res.json(await listSessionSummaries());
 });
 
 app.get('/api/memory/stats', async (_req: Request, res: Response): Promise<void> => {

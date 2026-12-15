@@ -138,15 +138,22 @@ const App: React.FC = () => {
   }, [chatHistory]);
 
   // --- AUTOMATED TEMPORAL PRESERVATION (AUTO-SAVE) ---
+  // sessionRef.id is `s-<startedAt>`, which is also the calendar entry's timestamp, so the
+  // sidebar can match each entry to its narrative summary.
+  const sessionRef = useRef<{ id: string; startedAt: number }>((() => { const t = Date.now(); return { id: `s-${t}`, startedAt: t }; })());
+  const lastAutoSavedLenRef = useRef<number>(0);
   useEffect(() => {
       const handleSave = () => {
           const history = chatHistoryRef.current;
           // Only save if meaningful interaction occurred beyond first 2 genesis messages
-          if (history.length > 2) {
+          if (history.length > 2 && history.length !== lastAutoSavedLenRef.current) {
+             lastAutoSavedLenRef.current = history.length;
              const targetEpoch = history[history.length - 1];
+             // One calendar entry per session: a fixed timestamp makes every save replace the last
+             // instead of piling up near-identical copies.
              const newAnchor: SessionAnchor = {
-                timestamp: Date.now(),
-                dateString: new Date().toLocaleString(),
+                timestamp: sessionRef.current.startedAt,
+                dateString: new Date(sessionRef.current.startedAt).toLocaleString(),
                 stats: {
                    epistemicCuriosity: latestPsiStateRef.current.epistemicCuriosity,
                    philia: latestPsiStateRef.current.loveVectors.philia,
@@ -175,7 +182,6 @@ const App: React.FC = () => {
 
   // --- SESSION MEMORY ("sleep") ---
   // Each page lifetime is one turn of the helix. Consolidation turns it into narrative memory.
-  const sessionRef = useRef<{ id: string; startedAt: number }>({ id: `s-${Date.now()}`, startedAt: Date.now() });
   const consolidatedLenRef = useRef<number>(0);
 
   const consolidateSessionMemory = useCallback((useBeacon: boolean) => {

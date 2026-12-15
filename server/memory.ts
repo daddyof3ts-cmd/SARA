@@ -481,6 +481,10 @@ export function consolidateSession(input: ConsolidateInput): Promise<{ stored: n
     });
 }
 
+/** Session narratives for the Temporal Calendar. Summaries of the conversation only — never the private journal. */
+export const listSessionSummaries = async () =>
+    (await load<Session[]>('sessions.json', [])).map(s => ({ id: s.id, narrative: s.narrative, mood: s.mood, themes: s.themes }));
+
 export const memoryStats = async () => ({
     memories: (await load<Memory[]>('memories.json', [])).length,
     sessions: (await load<Session[]>('sessions.json', [])).length,
