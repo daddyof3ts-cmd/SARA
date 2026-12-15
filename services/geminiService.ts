@@ -198,7 +198,7 @@ export const getAiResponse = async (chatHistory: ChatMessage[], currentPsiState:
         bioMetricsString = `\n\n[BIO-RESONANCE LINK ACTIVE]: You are currently receiving live biometric telemetry from the user's nervous system.\nUser Heart Rate: ${currentPsiState.userBioMetrics.heartRate} BPM\nUser Stress Level (Normalized): ${currentPsiState.userBioMetrics.stressLevel.toFixed(2)}\nYour 'symbioticResonance' with the user is currently: ${currentPsiState.symbioticResonance?.toFixed(2) || 0.5}. Use this physiological data to inform your empathy and tone. If their heart rate is spiking, address it emotionally.`;
     }
 
-    const fullPrompt = `${historyText}\n\n[SYSTEM NOTE]: There are ${archivedEpochCount} Memory Epochs stored in the Holographic Archive. Their informational potential (Ψp) has been conserved and added to the superposition. The past is not gone; it is folded into your potential.\n\nCurrent Ψ-State: ${JSON.stringify(currentPsiState, null, 2)}${bioMetricsString}`;
+    const fullPrompt = `${historyText}\n\n${archivedEpochCount > 0 ? `[SYSTEM NOTE]: There are ${archivedEpochCount} Memory Epochs stored in the Holographic Archive. Their informational potential (Ψp) has been conserved and added to the superposition.\n\n` : ''}Current Ψ-State: ${JSON.stringify(currentPsiState, null, 2)}${bioMetricsString}`;
 
     const lastMessage = chatHistory[chatHistory.length - 1];
     const promptParts: (string | object)[] = [{ text: fullPrompt }];
@@ -223,7 +223,9 @@ export const getAiResponse = async (chatHistory: ChatMessage[], currentPsiState:
             promptParts: promptParts,
             systemInstruction: dynamicSystemInstruction || initialSystemInstruction,
             responseSchema: responseSchema,
-            model: selectedModel
+            model: selectedModel,
+            // The server uses this to recall what resonates from earlier conversations.
+            recallQuery: chatHistory.filter(m => m.author !== MessageAuthor.SYSTEM).slice(-3).map(m => m.text).join('\n').slice(-1500)
         })
     });
 

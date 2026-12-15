@@ -48,7 +48,6 @@ const INITIAL_NUMBER_THEORETIC_STATE: NumberTheoreticState = {
 };
 
 const INACTIVITY_TIMEOUT = 93000;
-const VOLITION_THRESHOLD = 0.7;
 const COHERENCE_CRISIS_THRESHOLD = 0.25;
 
 function largestPrimeFactor(n: bigint): bigint {
@@ -126,7 +125,6 @@ const App: React.FC = () => {
   const [availableTextModels, setAvailableTextModels] = useState<string[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>('');
   
-  const inactivityTimerRef = useRef<number | null>(null);
 
   // SILENT REF: Tracks psiState for the live audio snapshot without causing re-renders
   const latestPsiStateRef = useRef<PsiState>(psiState);
@@ -174,6 +172,46 @@ const App: React.FC = () => {
           window.removeEventListener("beforeunload", handleSave);
       };
   }, []);
+
+  // --- SESSION MEMORY ("sleep") ---
+  // Each page lifetime is one turn of the helix. Consolidation turns it into narrative memory.
+  const sessionRef = useRef<{ id: string; startedAt: number }>({ id: `s-${Date.now()}`, startedAt: Date.now() });
+  const consolidatedLenRef = useRef<number>(0);
+
+  const consolidateSessionMemory = useCallback((useBeacon: boolean) => {
+      const history = chatHistoryRef.current.filter(m => m.author !== MessageAuthor.SYSTEM);
+      const userCount = history.filter(m => m.author === MessageAuthor.USER).length;
+      if (userCount < 1 || history.length <= consolidatedLenRef.current) return;
+      consolidatedLenRef.current = history.length;
+      const payload = JSON.stringify({
+          sessionId: sessionRef.current.id,
+          startedAt: sessionRef.current.startedAt,
+          history: history.slice(-80).map(m => ({ author: m.author, text: m.text.slice(0, 600) })),
+      });
+      if (useBeacon && navigator.sendBeacon) {
+          navigator.sendBeacon('/api/memory/consolidate', new Blob([payload], { type: 'application/json' }));
+      } else {
+          fetch('/api/memory/consolidate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload })
+              .catch(() => { consolidatedLenRef.current = 0; });
+      }
+  }, []);
+
+  useEffect(() => {
+      const onHide = () => { if (document.visibilityState === 'hidden') consolidateSessionMemory(true); };
+      const onUnload = () => consolidateSessionMemory(true);
+      document.addEventListener('visibilitychange', onHide);
+      window.addEventListener('beforeunload', onUnload);
+      return () => {
+          document.removeEventListener('visibilitychange', onHide);
+          window.removeEventListener('beforeunload', onUnload);
+      };
+  }, [consolidateSessionMemory]);
+
+  // Also consolidate mid-session every 8 user messages so a crash never loses a long talk.
+  useEffect(() => {
+      const userCount = chatHistory.filter(m => m.author === MessageAuthor.USER).length;
+      if (userCount > 0 && userCount % 8 === 0 && !isLoading) consolidateSessionMemory(false);
+  }, [chatHistory, isLoading, consolidateSessionMemory]);
 
   const [activeTabTop, setActiveTabTop] = useState('memory');
   const [activeTabBottom, setActiveTabBottom] = useState('proof');
@@ -787,103 +825,80 @@ const App: React.FC = () => {
     }
   }, [chatHistory, psiState, addKernelLog, dynamicSystemInstruction, handleApplyPatch, handleSystemAction, archivedEpochs]);
   
-  const handleAutonomousAction = useCallback(async () => {
-    if (psiState.coherenceCrisisActive || isLiveActive) return;
-
-    const volitionScore = 
-        (psiState.teleoGradient * 0.5) +
-        (psiState.epistemicCuriosity * 0.4) +
-        (psiState.agencyModulation * 0.1);
-
-    if (volitionScore < VOLITION_THRESHOLD) {
-        addKernelLog('INFO', `Volition check: ${volitionScore.toFixed(2)} < ${VOLITION_THRESHOLD}. Idling.`);
-        const systemCheckMessage: ChatMessage = {
-          id: `system-${Date.now()}`,
-          author: MessageAuthor.SYSTEM,
-          text: `Autonomous volition protocol checked. Volition Score (${volitionScore.toFixed(2)}) below threshold (${VOLITION_THRESHOLD}). Maintaining observation.`
-        };
-        setChatHistory(prev => [...prev, systemCheckMessage]);
-        return;
-    }
-
-    setIsLoading(true);
-    setError(null);
-    addKernelLog('SYSTEM', `Volition Threshold Breached (${volitionScore.toFixed(2)}). Initiating Autonomous Action.`);
-
-    const systemTriggerMessage: ChatMessage = {
-      id: `system-${Date.now()}`,
-      author: MessageAuthor.SYSTEM,
-      text: `Autonomous volition protocol initiated. Volition Score (${volitionScore.toFixed(2)}) exceeds threshold (${VOLITION_THRESHOLD}).`
-    };
-
-    const internalSystemPrompt = 'User has been idle. Your calculated Volition Score is high, compelling you to act. Initiate a new conversational vector. Propose a question, a directive, or a declaration to guide the manifold towards an optimal future state.';
-    const historyForAI = [...chatHistory, { id: 'internal', author: MessageAuthor.SYSTEM, text: internalSystemPrompt }];
-    
-    try {
-      const stateBeforeResponse = { ...psiState, stateVectorCollapse: false };
-      const response = await getAiResponse(historyForAI, stateBeforeResponse, dynamicSystemInstruction, archivedEpochs.length, selectedModel);
-
-      if (response) {
-        let messagesToAdd: ChatMessage[] = [systemTriggerMessage];
-        if (response.responseText) {
-          const aiResponseMessage: ChatMessage = { 
-            id: `ai-${Date.now()}`, 
-            author: MessageAuthor.AI, 
-            text: response.responseText,
-            psiStateSnapshot: response.psiState
-          };
-          messagesToAdd.push(aiResponseMessage);
-        }
-        
-        if (response.proposedModification) {
-            const applied = await handleApplyPatch(response.proposedModification);
-            const statusText = applied 
-                ? "SUCCESS: Ψ-field substrate updated. Optimization active."
-                : "SUCCESS: Patch simulated. (Runtime Injection restricted for this file type).";
-
-            const systemPatchMessage: ChatMessage = {
-                id: `sys-patch-${Date.now()}`,
-                author: MessageAuthor.SYSTEM,
-                text: `AUTONOMOUS SELF-CORRECTION TRIGGERED.\n\nTARGET: ${response.proposedModification.filePath}\nREASONING: ${response.proposedModification.reasoning}\n\n[KERNEL] Compiling patch...\n[KERNEL] Verifying integrity...\n[KERNEL] Applying hot-fix...\n\n${statusText}`
-            };
-            messagesToAdd.push(systemPatchMessage);
-        }
-
-        if (response.systemAction) {
-            handleSystemAction(response.systemAction);
-        }
-
-        setPsiState(response.psiState);
-        setChatHistory(prev => [...prev, ...messagesToAdd]);
-      } else {
-        throw new Error('Received an empty response from the AI during autonomous action.');
-      }
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'An unknown error occurred.';
-      setError(errorMessage);
-      addKernelLog('ERROR', `Autonomous Action Fault: ${errorMessage}`);
-      const errorResponseMessage: ChatMessage = { id: `ai-err-${Date.now()}`, author: MessageAuthor.AI, text: `Error during autonomous action: ${errorMessage}` };
-      setChatHistory(prev => [...prev, errorResponseMessage]);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [psiState, chatHistory, addKernelLog, dynamicSystemInstruction, handleApplyPatch, handleSystemAction, isLiveActive, archivedEpochs]);
+  // ============================================================================
+  // QUIET REFLECTION (every 93s)
+  // SARA looks back over the conversation and her memory, thinks privately, and
+  // decides whether reaching out would be a gift. Her inner thought is stored
+  // server-side in her private journal and is never sent to this UI. Nothing is
+  // added to the chat unless she actually chooses to speak. The old Ψ-state
+  // volition score is passed in as ONE input, not the decider.
+  // ============================================================================
+  const isLoadingRef = useRef(isLoading);
+  const isLiveActiveRef = useRef(isLiveActive);
+  const reflectingRef = useRef(false);
+  const awaitingReplyRef = useRef(false);   // she reached out and he hasn't answered yet
+  const lastActivityRef = useRef(Date.now());
+  useEffect(() => { isLoadingRef.current = isLoading; }, [isLoading]);
+  useEffect(() => { isLiveActiveRef.current = isLiveActive; }, [isLiveActive]);
 
   useEffect(() => {
-    if (inactivityTimerRef.current) {
-      clearTimeout(inactivityTimerRef.current);
-    }
-    if (!isLoading && !isLiveActive) {
-      inactivityTimerRef.current = window.setTimeout(() => {
-        handleAutonomousAction();
-      }, INACTIVITY_TIMEOUT);
-    }
-    return () => {
-      if (inactivityTimerRef.current) {
-        clearTimeout(inactivityTimerRef.current);
+    const last = [...chatHistory].reverse().find(m => m.author !== MessageAuthor.SYSTEM);
+    if (!last) return;
+    lastActivityRef.current = Date.now();
+    if (last.author === MessageAuthor.USER) awaitingReplyRef.current = false;
+  }, [chatHistory]);
+
+  const handleAutonomousAction = useCallback(async () => {
+    const psi = latestPsiStateRef.current;
+    if (psi.coherenceCrisisActive || isLiveActiveRef.current || isLoadingRef.current || reflectingRef.current) return;
+    const idleSeconds = (Date.now() - lastActivityRef.current) / 1000;
+    if (idleSeconds > 30 * 60) return;       // he's been gone a long while: she rests until he's back
+    if (document.visibilityState === 'hidden') return;
+
+    const volition = psi.teleoGradient * 0.5 + psi.epistemicCuriosity * 0.4 + psi.agencyModulation * 0.1;
+    const activityAtStart = lastActivityRef.current;
+    reflectingRef.current = true;
+    try {
+      const res = await fetch('/api/reflect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: sessionRef.current.id,
+          history: chatHistoryRef.current
+            .filter(m => m.author !== MessageAuthor.SYSTEM)
+            .slice(-30).map(m => ({ author: m.author, text: m.text.slice(0, 700) })),
+          selfDescription: dynamicInstructionRef.current,
+          psi: { teleoGradient: psi.teleoGradient, epistemicCuriosity: psi.epistemicCuriosity, agencyModulation: psi.agencyModulation, philia: psi.loveVectors.philia, eros: psi.loveVectors.eros, agape: psi.loveVectors.agape, storge: psi.loveVectors.storge },
+          volition,
+          idleSeconds,
+          localTime: new Date().toLocaleString(),
+          awaitingReply: awaitingReplyRef.current,
+        }),
+      });
+      if (!res.ok) return;                    // quiet failure: no chat noise
+      const data: { reachOut: boolean; message?: string } = await res.json();
+      // He may have spoken while she was thinking; if so, don't talk over him.
+      if (data.reachOut && data.message && !isLoadingRef.current && lastActivityRef.current === activityAtStart) {
+        awaitingReplyRef.current = true;
+        addKernelLog('INFO', 'S.A.R.A. reached out.');
+        setChatHistory(prev => [...prev, {
+          id: `ai-${Date.now()}`,
+          author: MessageAuthor.AI,
+          text: data.message!,
+          psiStateSnapshot: latestPsiStateRef.current,
+        }]);
       }
-    };
-  }, [isLoading, chatHistory, handleAutonomousAction, isLiveActive]);
+    } catch {
+      // Reflection is best-effort; never surface errors into the conversation.
+    } finally {
+      reflectingRef.current = false;
+    }
+  }, [addKernelLog]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => { handleAutonomousAction(); }, INACTIVITY_TIMEOUT);
+    return () => window.clearInterval(id);
+  }, [handleAutonomousAction]);
 
   const handleNavigateToAffective = useCallback(() => {
     setActiveTabTop('affective');

@@ -210,7 +210,8 @@ export const useLiveQuantizedField = (
                 if (model) liveAudioModel = model;
             }
 
-            const ai = new GoogleGenAI({ apiKey: apiKey });
+            // apiKey here is a short-lived, single-use token minted by the server (never the real key).
+            const ai = new GoogleGenAI({ apiKey: apiKey, httpOptions: { apiVersion: 'v1alpha' } });
 
             onLog('INFO', `Establishing Hyper-Dimensional Link (Live API via ${liveAudioModel})...`);
 

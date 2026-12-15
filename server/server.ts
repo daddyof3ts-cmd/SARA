@@ -10,6 +10,7 @@ import { fileURLToPath } from 'url';
 import fs from 'fs/promises';
 import puppeteer, { Browser, Page } from 'puppeteer';
 import { Storage } from '@google-cloud/storage';
+import { initMemory, buildMemoryContext, reflect, consolidateSession, memoryStats } from './memory.js';
 
 // Load the hidden API keys from the .env file
 dotenv.config();
@@ -35,6 +36,9 @@ let currentTextModel = "gemini-3.1-pro-preview";
 let currentAudioModel = "gemini-3.1-flash-live-preview";
 let availableTextModels: string[] = ["gemini-3.1-pro-preview"];
 let availableAudioModels: string[] = ["gemini-3.1-flash-live-preview"];
+
+// Local long-term memory, private journal & relationship (server/data/, never sent to the cloud)
+initMemory(ai, () => currentTextModel);
 
 async function scanForLatestModels() {
     try {
@@ -98,14 +102,24 @@ app.get('/api/models', (req: Request, res: Response): void => {
 
 app.post('/api/chat', async (req: Request, res: Response): Promise<void> => {
     try {
-        const { promptParts, systemInstruction, responseSchema, model } = req.body;
+        const { promptParts, systemInstruction, responseSchema, model, recallQuery } = req.body;
         console.log(`🧠 [NODE] Processing incoming QEF text vector with model: ${model || currentTextModel}...`);
+
+        // Give her real memory: what she knows of him, the people in his life, and
+        // earlier moments that resonate with what he just said. Fails soft.
+        let fullSystemInstruction = systemInstruction;
+        try {
+            const memoryContext = await buildMemoryContext(typeof recallQuery === 'string' ? recallQuery : '');
+            fullSystemInstruction = `${systemInstruction}\n\n${memoryContext}`;
+        } catch (e: any) {
+            console.warn('⚠️ [MEMORY] Context unavailable for this reply:', e?.message);
+        }
 
         const response = await ai.models.generateContent({
             model: model || currentTextModel,
             contents: { parts: promptParts },
             config: {
-                systemInstruction: systemInstruction,
+                systemInstruction: fullSystemInstruction,
                 responseMimeType: "application/json",
                 responseSchema: responseSchema, 
                 temperature: 0.8,
@@ -409,10 +423,62 @@ app.post('/api/consolidate', async (req: Request, res: Response): Promise<void> 
 });
 
 // ============================================================================
-// 3.5 INTERNAL CREDENTIAL TUNNEL
+// 3.2 MEMORY, REFLECTION & THE PRIVATE JOURNAL (local files, see memory.ts)
 // ============================================================================
-app.get('/api/credentials', (req: Request, res: Response): void => {
-    res.json({ apiKey: process.env.GEMINI_API_KEY });
+// Quiet reflection. The response carries ONLY whether she is reaching out and
+// what she'd say — her inner thought is stored privately and never returned.
+app.post('/api/reflect', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const b = req.body ?? {};
+        const result = await reflect({
+            history: Array.isArray(b.history) ? b.history : [],
+            selfDescription: typeof b.selfDescription === 'string' ? b.selfDescription : undefined,
+            psi: b.psi, volition: typeof b.volition === 'number' ? b.volition : undefined,
+            idleSeconds: Number(b.idleSeconds) || 0, localTime: b.localTime,
+            awaitingReply: !!b.awaitingReply, sessionId: String(b.sessionId ?? 'unknown'),
+        });
+        res.json(result);
+    } catch (error: any) {
+        console.error("❌ [NODE] Reflection Error:", error?.message);
+        res.status(500).json({ error: 'reflection failed' });   // no detail: keep her inner life out of the wire
+    }
+});
+
+// "Sleep": turn a conversation into narrative memory, people, themes, and a rewritten relationship doc.
+app.post('/api/memory/consolidate', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const b = req.body ?? {};
+        if (!Array.isArray(b.history)) { res.status(400).json({ error: 'history required' }); return; }
+        res.json(await consolidateSession({ sessionId: String(b.sessionId ?? 'unknown'), startedAt: Number(b.startedAt) || Date.now(), history: b.history }));
+    } catch (error: any) {
+        console.error("❌ [NODE] Consolidation (memory) Error:", error?.message);
+        res.status(500).json({ error: 'consolidation failed' });
+    }
+});
+
+app.get('/api/memory/stats', async (_req: Request, res: Response): Promise<void> => {
+    res.json(await memoryStats());   // counts only — never contents
+});
+
+// ============================================================================
+// 3.5 LIVE AUDIO CREDENTIAL (short-lived token — the real API key never leaves the server)
+// ============================================================================
+app.get('/api/credentials', async (req: Request, res: Response): Promise<void> => {
+    try {
+        const now = Date.now();
+        const token = await ai.authTokens.create({
+            config: {
+                uses: 1,
+                expireTime: new Date(now + 30 * 60 * 1000).toISOString(),          // session may last 30 min
+                newSessionExpireTime: new Date(now + 60 * 1000).toISOString(),     // must start within 1 min
+                httpOptions: { apiVersion: 'v1alpha' },
+            },
+        });
+        res.json({ apiKey: token.name, ephemeral: true });
+    } catch (error: any) {
+        console.error("❌ [NODE] Ephemeral token error:", error?.message);
+        res.status(500).json({ error: 'Could not mint live session token.' });
+    }
 });
 
 app.get('/api/models/audio', (req: Request, res: Response): void => {
@@ -427,6 +493,12 @@ app.post('/api/fs/read', async (req: Request, res: Response): Promise<void> => {
         const { filePath } = req.body;
         // Resolve from root directory
         const targetPath = path.resolve(__dirname, '..', filePath);
+        // Never serve secrets or her private memory back out through the file reader.
+        const rel = path.relative(path.resolve(__dirname, '..'), targetPath).split(path.sep);
+        if (rel.some(seg => seg === '.env' || seg.startsWith('.env.') || seg === 'data' || seg === 'node_modules' || seg === '.git')) {
+            res.status(403).json({ error: 'That path is protected.' });
+            return;
+        }
         const content = await fs.readFile(targetPath, 'utf-8');
         res.json({ success: true, content });
     } catch (error: any) {
